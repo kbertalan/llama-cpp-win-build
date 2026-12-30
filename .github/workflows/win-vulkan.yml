@@ -1,0 +1,75 @@
+# Windows x64 Vulkan package of any llama.cpp branch. Lives in its own small repo (.github/workflows/win-vulkan.yml), so the
+# PR branch stays clean and Actions can stay disabled on the llama.cpp fork. Based on win-vulkan-fork.yml of rdna2-fa-br-b13701.
+name: win-vulkan
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: llama.cpp repository
+        default: kbertalan/llama.cpp
+        required: true
+      ref:
+        description: branch, tag or full commit
+        default: rdna2-fa-br-b13805
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-vulkan-full:
+    runs-on: windows-2025-vs2026
+    env:
+      VULKAN_VERSION: 1.4.357.0
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0   # the build number is the commit count
+          persist-credentials: false
+
+      - name: Install Vulkan SDK
+        run: |
+          curl.exe -o $env:RUNNER_TEMP/VulkanSDK-Installer.exe -L "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
+          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\${env:VULKAN_VERSION}\bin"
+
+      - name: Install Ninja
+        run: choco install ninja
+
+      - name: Install LLVM
+        run: |
+          choco install llvm --version=22.1.8
+          echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+
+      - name: Build
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          cmake -S . -B build -G "Ninja Multi-Config" ^
+            -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake ^
+            -DLLAMA_BUILD_BORINGSSL=ON ^
+            -DGGML_NATIVE=OFF ^
+            -DGGML_BACKEND_DL=ON ^
+            -DGGML_CPU_ALL_VARIANTS=ON ^
+            -DGGML_OPENMP=ON ^
+            -DGGML_OPENMP_FETCH=ON ^
+            -DGGML_VULKAN=ON
+          cmake --build build --config Release
+
+      - name: Pack
+        run: |
+          $sha = git rev-parse --short=9 HEAD
+          $sha > build\bin\Release\FORK_COMMIT.txt
+          $name = "llama-br-$sha-win-vulkan-x64"
+          Add-Content $env:GITHUB_ENV "PKG=$name"
+          7z a -snl "$name.zip" .\build\bin\Release\*
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.PKG }}
+          path: ${{ env.PKG }}.zip
+          if-no-files-found: error
